@@ -1,6 +1,6 @@
 ---
-title: "Training participants: profile and expected use of the course"
-subtitle: ""
+title: "Registered participants: profile and expected use of the course"
+subtitle: "Course: Machine learning for official Statistics and the SDGs"
 author: "Christophe Bontemps"
 date: "`r format(Sys.time(), '%d %B, %Y')`"
 format:
@@ -77,7 +77,31 @@ org_rules <- tribble(
 
 raw <- read_excel(params$file, sheet = params$sheet) |>
   clean_names()
+```
 
+
+
+```{r}
+#| label: remove-duplicates
+
+n_before <- nrow(raw)
+
+raw <- raw |>
+  mutate(
+    email_key = str_to_lower(str_squish(coalesce(email_address, email))),
+    n_info = rowSums(!is.na(pick(-email_key)))  ) |>   #counts the non-missing fields in each row
+  arrange(email_key, desc(n_info), desc(completion_time)) |>  #prioritizes the row with the most information.
+  filter(is.na(email_key) | !duplicated(email_key)) |>
+  arrange(id) |>
+  select(-email_key, -n_info)
+
+n_duplicates <- n_before - nrow(raw)
+```
+
+
+```{r}
+#| label: Cleaning
+#| 
 participants <- raw |>
   select(
     country_raw  = country,
@@ -87,44 +111,107 @@ participants <- raw |>
     answer       = starts_with("how_do_you_expect")
   ) |>
   mutate(
-    # str_squish(): removes spaces at the start/end of each text and replaces
-    # repeated inner spaces (or line breaks) by a single space,
-    # e.g. "  Viet   Nam " becomes "Viet Nam". Avoids false mismatches
-    # when counting or matching countries, titles, etc.
-    across(everything(), str_squish),
+    across(everything(), str_squish),   # removes spaces at the start/end of each text and replaces
     sex    = str_to_title(sex),
     answer = na_if(answer, "")
   )
+```
+
+
+
+```{r}
+#| label: Files
+
+# Info on the file
+file_name <- basename(params$file)
+file_date <- as.Date(file.info(params$file)$mtime)          # date the file was last saved
+last_resp <- as.Date(max(raw$completion_time, na.rm = TRUE)) # latest form submission in the data
 
 n_participants <- nrow(participants)
+
 ```
 
 # 1. Overview
 
+We use the registration file for the training on *"Machine learning for official Statistics and the SDGs"*. The file used is "*`r file_name`*", last saved on `r format(file_date, "%d %B %Y")` ( *Latest submission recorded : `r format(last_resp, "%d %B %Y")`*).
+
 ```{r}
 #| label: country-clean
 
+# 1. Standardise the typed text: strip accents, invisible characters, curly quotes,
+#    upper/lower case and extra spaces
 participants <- participants |>
   mutate(
-    country = recode(country_raw, !!!country_fixes),
-    iso3    = countrycode(country, "country.name", "iso3c", warn = FALSE),
-    region  = countrycode(country, "country.name", "un.regionsub.name", warn = FALSE)
+    country_clean = country_raw |>
+      str_remove_all("\\p{Cf}") |>                      # invisible characters (zero-width etc.)
+      stringi::stri_trans_general("Latin-ASCII") |>     # Türkiye -> Turkiye
+      str_to_lower() |>
+      str_squish()
   )
 
-participants  <- participants |> 
-  mutate(region = ifelse(is.na(region), "Other", region))
+# 2. Manual fixes, keyed by the cleaned lower-case text (add your own here)
+country_fixes <- c("turkiye" = "Turkey")
+
+# 3. Reference table of standard country names, in the same cleaned form
+country_lookup <- codelist |>
+  select(iso3 = iso3c, name = country.name.en) |>
+  filter(!is.na(iso3)) |>
+  mutate(key = name |>
+           stringi::stri_trans_general("Latin-ASCII") |>
+           str_to_lower() |>
+           str_replace_all("[^a-z0-9]+", " ") |>
+           str_squish())
+
+# 4. Look for a country name inside a text ("bangkok, thailand" -> THA).
+#    If several match, keep the longest name ("papua new guinea" rather than "guinea").
+find_iso3 <- function(text) {
+  padded <- paste0(" ", str_replace_all(text, "[^a-z0-9]+", " "), " ")
+  map_chr(padded, \(p) {
+    hits <- country_lookup |> filter(str_detect(p, fixed(paste0(" ", key, " "))))
+    if (nrow(hits) == 0) NA_character_ else hits$iso3[which.max(nchar(hits$key))]
+  })
+}
+
+participants <- participants |>
+  mutate(
+    country_clean = recode(country_clean, !!!country_fixes),
+    iso3    = countrycode(country_clean, "country.name", "iso3c", warn = FALSE),
+    iso3    = coalesce(iso3, find_iso3(str_to_lower(country_clean))),   # only fills the gaps
+    country = countrycode(iso3, "iso3c", "country.name", warn = FALSE),  # one standard name per country
+    country = coalesce(country, str_to_title(country_clean)),            # keep unmatched as typed
+    region  = countrycode(iso3, "iso3c", "un.regionsub.name", warn = FALSE), 
+    region =  ifelse(is.na(region), "Other", region)
+  )
 ```
+
+```{r}
+#| label: WomenLabel
+#| 
+participants <- participants |>
+  mutate(
+    sex = case_when(
+      str_to_lower(sex) %in% c("female", "woman", "f") ~ "Women",
+      str_to_lower(sex) %in% c("male", "man", "m")     ~ "Men",
+      str_to_lower(sex) == "prefer not to say"         ~ "Prefer Not To Say",
+      TRUE                                             ~ "Prefer Not To Say"   # blank or anything else
+    ),
+    sex = factor(sex, levels = c("Women", "Men", "Prefer Not To Say"))
+  )
+```
+
+
 
 ```{r}
 #| label: headline
 
 n_countries <- n_distinct(participants$iso3, na.rm = TRUE)
-share_women <- mean(str_detect(str_to_lower(participants$sex), "^f"), na.rm = TRUE)
+share_women <- mean(str_detect(str_to_lower(participants$sex), "^w", ), na.rm = TRUE)
+
 ```
 
-- **Registred:** `r n_participants`
+- **Registred:** `r n_participants` (`r n_before` registrations, `r n_duplicates` duplicate emails )
 - **Countries represented:** `r n_countries`
-- **Share of women:** `r scales::percent(share_women, accuracy = 1)`
+- **Share of women:** `r scales::percent(share_women, accuracy = 3)`
 
 # 2. Countries
 
@@ -157,6 +244,20 @@ country_counts |>
        title = "Participants by country",
        caption = paste0(n_single, " countries with only 1 participant are omitted for readability"))
 ```
+
+
+```{r}
+#| label: country-list
+
+country_list <- participants |>
+  filter(!is.na(iso3)) |>
+  count(country, sort = TRUE) |>
+  mutate(label = paste0(country, " (", n, ")")) |>
+  pull(label)
+```
+
+**Countries represented (`r length(country_list)`):** `r str_flatten_comma(country_list, last = ", and ")`.
+
 
 ```{r}
 #| label: country-map
@@ -199,13 +300,21 @@ participants |>
 
 ```{r}
 participants |>
-  count(sex) |>
-  mutate(sex = fct_reorder(sex, rev(n))) |>
-  mutate(share = n / sum(n)) |>
-  ggplot(aes(sex, n)) +
+  mutate(sex_group = case_when(
+    str_detect(str_to_lower(sex), "^f|^w") ~ "Women",
+    str_detect(str_to_lower(sex), "^m")    ~ "Men",
+    TRUE                                   ~ "Not said"
+  )) |>
+  count(sex_group) |>
+  mutate(
+    share     = n / sum(n),
+    sex_group = fct_rev(factor(sex_group, levels = c("Women", "Men", "Not said")))
+  ) |>
+  ggplot(aes(sex_group, n)) +
   geom_col(fill = "steelblue") +
-  geom_text(aes(label = scales::percent(share, accuracy = 1)), vjust = -0.3) +
-  labs(x = NULL, y = "Participants", title = "Participants by sex")  +
+  geom_text(aes(label = scales::percent(share, accuracy = 1)), hjust = -0.2) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.1))) +   # room for the labels
+  labs(x = NULL, y = "Participants", title = "Participants by sex") +
   coord_flip()
 ```
 
@@ -228,8 +337,9 @@ participants |>
   ggplot(aes(share, region, fill = sex_group)) +
   geom_col(position = position_stack(reverse = TRUE),   # first level (Women) on the left
            colour = "grey90", linewidth = 0.2) +
+  geom_vline(xintercept = 0.5, color = "darkred", linetype = "dashed", linewidth = 1)+
   scale_fill_manual(values = c("Women"    = "purple3",
-                               "Men"      = "grey70",
+                               "Men"      = "grey80",
                                "Not said" = "black")) +
   scale_x_continuous(labels = scales::percent) +
   labs(x = "Share within region", y = NULL, fill = NULL,
@@ -347,7 +457,7 @@ bigrams |>
 # 4. Themes for the free-text answers (a response can belong to several themes)
 themes <- tribble(
   ~theme,                          ~pattern,
-  "GIS",  "land|map|GIS|spatial|planning|geograph",
+  "GIS",  "land|map|GIS|spatial|geograph",
   "Communication" ,       "visuali[sz]|chart|graph|plot|infographic|dissemin|communicat|storytelling|present",
   "Analytics", "analy[sz]|publish|publication|report|",
   "Training / sharing with colleagues", "train|teach|colleague|team|workshop|cascade|capacity|mentor|knowledge transfer|share|user|audience",
@@ -384,7 +494,7 @@ theme_counts |>
        subtitle = "An answer can mention several themes")
 ```
 
-`r n_uncoded` answers matched no theme; extend the `themes` table at the top if needed.
+`r n_uncoded` answers matched no theme.
 
 
 ```{r}
