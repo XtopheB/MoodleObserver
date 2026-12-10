@@ -1,0 +1,392 @@
+---
+title: "Training participants: profile and expected use of the course"
+format:
+  html:
+    embed-resources: true
+    toc: true
+    toc-depth: 2
+    theme: cosmo
+execute:
+  echo: false
+  warning: false
+  message: false
+params:
+  file: "Data/MLOS26-Registration.xlsx"   # path to the xlsx export; override with: quarto render -P file:other.xlsx
+  sheet: 1                    # sheet name or number
+  seed: 2026                  # for the random selection of illustrative quotes
+  n_quotes: 3                 # quotes shown per theme
+---
+
+```{r}
+#| label: setup
+
+library(tidyverse)
+library(readxl)
+library(janitor)
+library(tidytext)
+library(countrycode)
+library(rnaturalearth)
+library(sf)
+library(knitr)
+
+theme_set(theme_minimal(base_size = 12))
+set.seed(params$seed)
+```
+
+```{r}
+#| label: settings-you-can-edit
+
+# 1. Manual fixes for country names that countrycode does not recognise
+#    (left = what people typed, right = standard name). Check the table in section 2.
+country_fixes <- c(
+  "Lao PDR"       = "Laos",
+  "Viet Nam"      = "Vietnam"
+)
+
+# 2. Position groups. Rules are tested from top to bottom: the FIRST match wins.
+#    Patterns are regular expressions applied to the lower-cased job title.
+position_rules <- tribble(
+  ~position_group,                   ~pattern,
+  "Director / senior manager",       "director|head of|chief|commissioner|deputy|assistant secretary|president",
+  "Manager / team leader",           "manager|supervisor|coordinator|team lead|division",
+  "Statistician / data scientist",   "statistic|data scien|demograph|econometric|mathematic",
+  "Analyst",                         "analyst|analysis",
+  "Researcher / academic",           "research|professor|lecturer|academ|teacher|student|fellow",
+  "IT / data engineer",              "\\bit\\b|software|developer|engineer|database|programmer|gis",
+  "Officer / other technical staff", "officer|specialist|expert|advisor|adviser|assistant|clerk|technician"
+)
+
+# 3. Organisation types (same logic)
+org_rules <- tribble(
+  ~org_type,                       ~pattern,
+  "National statistical office",   "statistic|census|bureau of stat|\\bnso\\b|\\bnbs\\b|insee|\\bstat",
+  "Ministry / government agency",  "ministry|ministère|department|government|agency|authority|commission|central bank|bank of",
+  "University / research",         "universit|college|institute|school|research|academy",
+  "International organisation",    "united nations|\\bun\\b|unicef|\\bwho\\b|\\bfao\\b|world bank|\\bimf\\b|oecd|escap|undp|unfpa|asian development"
+)
+
+# 4. Themes for the free-text answers (a response can belong to several themes)
+themes <- tribble(
+  ~theme,                          ~pattern,
+  "Data visualisation",            "visuali[sz]|chart|graph|dashboard|plot|infographic|map",
+  "Dissemination / communication", "dissemin|communicat|publish|publication|report|storytelling|present|share|user|audience",
+  "Training / sharing with colleagues", "train|teach|colleague|team|workshop|cascade|capacity|mentor|knowledge transfer",
+  "Improving existing products",   "improve|enhance|better|quality|upgrade|redesign|update",
+  "SDG / indicators",              "sdg|sustainable development|indicator|monitoring|gender",
+  "Tools / automation",            "\\br\\b|python|tableau|power bi|excel|software|tool|automat|code|script|open[- ]source",
+  "Decision-making / policy",      "decision|polic|evidence|planning|strategy|stakeholder"
+)
+```
+
+```{r}
+#| label: read-data
+
+raw <- read_excel(params$file, sheet = params$sheet) |>
+  clean_names()
+
+participants <- raw |>
+  select(
+    country_raw  = country,
+    sex,
+    job_title    = current_position_job_title,
+    organisation = organization_institution,
+    answer       = starts_with("how_do_you_expect")
+  ) |>
+  mutate(
+    # str_squish(): removes spaces at the start/end of each text and replaces
+    # repeated inner spaces (or line breaks) by a single space,
+    # e.g. "  Viet   Nam " becomes "Viet Nam". Avoids false mismatches
+    # when counting or matching countries, titles, etc.
+    across(everything(), str_squish),
+    sex    = str_to_title(sex),
+    answer = na_if(answer, "")
+  )
+
+n_participants <- nrow(participants)
+```
+
+# 1. Overview
+
+```{r}
+#| label: country-clean
+
+participants <- participants |>
+  mutate(
+    country = recode(country_raw, !!!country_fixes),
+    iso3    = countrycode(country, "country.name", "iso3c", warn = FALSE),
+    region  = countrycode(country, "country.name", "un.regionsub.name", warn = FALSE)
+  )
+```
+
+```{r}
+#| label: headline
+
+n_countries <- n_distinct(participants$iso3, na.rm = TRUE)
+share_women <- mean(str_detect(str_to_lower(participants$sex), "^f"), na.rm = TRUE)
+```
+
+- **Participants:** `r n_participants`
+- **Countries represented:** `r n_countries`
+- **Share of women:** `r scales::percent(share_women, accuracy = 1)`
+
+# 2. Countries
+
+```{r}
+#| label: unmatched-countries
+
+unmatched <- participants |>
+  filter(is.na(iso3)) |>
+  count(country_raw, name = "n")
+```
+
+```{r}
+#| results: asis
+
+if (nrow(unmatched) > 0) {
+  cat("**Country names not recognised** (add them to `country_fixes` at the top):\n\n")
+  print(kable(unmatched))
+}
+```
+
+```{r}
+#| label: country-bar
+#| fig-height: 7
+
+participants |>
+  count(country, sort = TRUE) |>
+  mutate(country = fct_reorder(country, n)) |>
+  ggplot(aes(n, country)) +
+  geom_col(fill = "steelblue") +
+  labs(x = "Participants", y = NULL, title = "Participants by country")
+```
+
+```{r}
+#| label: country-map
+#| fig-height: 5
+
+counts_by_iso <- participants |>
+  count(iso3, name = "n") |>
+  filter(!is.na(iso3))
+
+world <- ne_countries(scale = "medium", returnclass = "sf") |>
+  filter(iso_a3_eh != "ATA") |>
+  left_join(counts_by_iso, by = c("iso_a3_eh" = "iso3"))
+
+ggplot(world) +
+  geom_sf(aes(fill = n), colour = "white", linewidth = 0.1) +
+  scale_fill_viridis_c(na.value = "grey85", name = "Participants") +
+  labs(title = "Participants by country (grey = none)") +
+  theme_void() +
+  theme(panel.background = element_rect(fill = "white", colour = NA),
+        plot.background  = element_rect(fill = "white", colour = NA))
+```
+
+## By region
+
+```{r}
+participants |>
+  count(region, sort = TRUE) |>
+  mutate(share = scales::percent(n / sum(n), accuracy = 1)) |>
+  kable(col.names = c("Region", "Participants", "Share"))
+```
+
+# 3. Sex
+
+```{r}
+participants |>
+  count(sex) |>
+  mutate(share = n / sum(n)) |>
+  ggplot(aes(sex, n)) +
+  geom_col(fill = "steelblue") +
+  geom_text(aes(label = scales::percent(share, accuracy = 1)), vjust = -0.3) +
+  labs(x = NULL, y = "Participants", title = "Participants by sex")
+```
+
+```{r}
+#| label: sex-by-region
+
+participants |>
+  count(region, sex) |>
+  group_by(region) |>
+  mutate(share = n / sum(n)) |>
+  ungroup() |>
+  ggplot(aes(share, fct_reorder(region, n, .fun = sum), fill = sex)) +
+  geom_col() +
+  scale_x_continuous(labels = scales::percent) +
+  labs(x = "Share within region", y = NULL, fill = NULL,
+       title = "Sex composition by region")
+```
+
+# 4. Positions and organisations
+
+```{r}
+#| label: group-positions
+
+classify <- function(text, rules) {
+  # returns the label of the first rule whose pattern matches; "Other" if none
+  text <- str_to_lower(text)
+  map_chr(text, \(x) {
+    hit <- rules |> filter(str_detect(x, pattern))
+    if (nrow(hit) == 0 || is.na(x)) "Other" else hit[[1]][1]
+  })
+}
+
+participants <- participants |>
+  mutate(
+    position_group = classify(job_title, position_rules),
+    org_type       = classify(organisation, org_rules)
+  )
+```
+
+```{r}
+#| label: position-plot
+
+participants |>
+  count(position_group, sort = TRUE) |>
+  ggplot(aes(n, fct_reorder(position_group, n))) +
+  geom_col(fill = "steelblue") +
+  labs(x = "Participants", y = NULL, title = "Position groups")
+```
+
+```{r}
+participants |>
+  count(org_type, sort = TRUE) |>
+  ggplot(aes(n, fct_reorder(org_type, n))) +
+  geom_col(fill = "steelblue") +
+  labs(x = "Participants", y = NULL, title = "Organisation types")
+```
+
+```{r}
+#| label: position-by-sex
+
+participants |>
+  count(position_group, sex) |>
+  group_by(position_group) |>
+  mutate(share = n / sum(n)) |>
+  ungroup() |>
+  ggplot(aes(share, fct_reorder(position_group, n, .fun = sum), fill = sex)) +
+  geom_col() +
+  scale_x_continuous(labels = scales::percent) +
+  labs(x = "Share within position group", y = NULL, fill = NULL,
+       title = "Sex composition by position group")
+```
+
+::: {.callout-note collapse="true"}
+## Titles classified as "Other" (use this list to refine `position_rules`)
+
+```{r}
+participants |>
+  filter(position_group == "Other") |>
+  count(job_title, sort = TRUE) |>
+  kable(col.names = c("Job title", "n"))
+```
+:::
+
+# 5. Expected use of the course
+
+```{r}
+#| label: responses
+
+responses <- participants |>
+  filter(!is.na(answer)) |>
+  mutate(n_words = str_count(answer, "\\S+"))
+
+n_answers <- nrow(responses)
+```
+
+`r n_answers` of `r n_participants` participants (`r scales::percent(n_answers / n_participants, accuracy = 1)`) answered this optional question. The median answer has `r median(responses$n_words)` words.
+
+## Most frequent expressions
+
+```{r}
+#| label: bigrams
+
+custom_stop <- tibble(word = c("course", "knowledge", "gained", "work", "apply", "will", "use"))
+
+bigrams <- responses |>
+  unnest_tokens(bigram, answer, token = "ngrams", n = 2) |>
+  separate(bigram, c("w1", "w2"), sep = " ") |>
+  filter(!w1 %in% c(stop_words$word, custom_stop$word),
+         !w2 %in% c(stop_words$word, custom_stop$word)) |>
+  unite(bigram, w1, w2, sep = " ")
+
+bigrams |>
+  count(bigram, sort = TRUE) |>
+  slice_head(n = 20) |>
+  ggplot(aes(n, fct_reorder(bigram, n))) +
+  geom_col(fill = "steelblue") +
+  labs(x = "Number of mentions", y = NULL, title = "Top 20 two-word expressions")
+```
+
+## Themes
+
+```{r}
+#| label: coding
+
+coded <- responses |>
+  mutate(id = row_number()) |>
+  cross_join(themes) |>
+  filter(str_detect(str_to_lower(answer), pattern)) |>
+  select(id, theme, answer, sex, region)
+
+theme_counts <- coded |>
+  count(theme, sort = TRUE) |>
+  mutate(share_of_answers = n / n_answers)
+
+n_uncoded <- n_answers - n_distinct(coded$id)
+```
+
+```{r}
+theme_counts |>
+  ggplot(aes(share_of_answers, fct_reorder(theme, n))) +
+  geom_col(fill = "steelblue") +
+  scale_x_continuous(labels = scales::percent) +
+  labs(x = "Share of answers mentioning the theme", y = NULL,
+       title = "Themes in the answers",
+       subtitle = "An answer can mention several themes")
+```
+
+`r n_uncoded` answers matched no theme; extend the `themes` table at the top if needed.
+
+### Themes by sex
+
+```{r}
+sex_totals <- responses |> count(sex, name = "n_sex")
+
+coded |>
+  count(theme, sex) |>
+  left_join(sex_totals, by = "sex") |>
+  mutate(share = n / n_sex) |>
+  ggplot(aes(share, fct_reorder(theme, share, .fun = sum), fill = sex)) +
+  geom_col(position = "dodge") +
+  scale_x_continuous(labels = scales::percent) +
+  labs(x = "Share of answers from that sex", y = NULL, fill = NULL)
+```
+
+## Illustrative quotes
+
+```{r}
+#| label: quotes
+
+coded |>
+  mutate(n_words = str_count(answer, "\\S+")) |>
+  filter(n_words >= 12) |>                        # skip very short answers
+  group_by(theme) |>
+  slice_sample(n = params$n_quotes) |>
+  ungroup() |>
+  arrange(theme) |>
+  select(theme, answer, sex, region) |>
+  rename(Theme = theme, Quote = answer, Sex = sex, Region = region) |>
+  kable()
+```
+
+::: {.callout-note collapse="true"}
+## Answers that matched no theme
+
+```{r}
+responses |>
+  anti_join(coded, by = "answer") |>
+  select(answer) |>
+  kable(col.names = "Answer")
+```
+:::
