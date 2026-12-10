@@ -4,12 +4,13 @@ subtitle: "Course: Machine learning for official Statistics and the SDGs"
 author: "Christophe Bontemps"
 date: "`r format(Sys.time(), '%d %B, %Y')`"
 format:
-  html:
-    embed-resources: true
-    toc: true
-    toc-depth: 2
-    theme: cosmo
+  # html:
+  #   embed-resources: true
+  #   toc: true
+  #   toc-depth: 2
+  #   theme: cosmo
  pdf:
+    pdf-engine: xelatex
     toc: true
     toc-depth: 2
     number-sections: true
@@ -41,6 +42,63 @@ library(knitr)
 theme_set(theme_minimal(base_size = 12))
 set.seed(params$seed)
 ```
+
+```{r}
+#| label: My_kable
+
+# To avoid bad rendering in pdf and compatibility with html
+library(kableExtra)
+
+
+my_kable <- function(data, caption = NULL, widths = NULL, ...) {
+
+  if (knitr::is_latex_output()) {
+
+    out <- kableExtra::kbl(
+      data,
+      format = "latex",
+      booktabs = TRUE,
+      longtable = TRUE,
+      caption = caption,
+      ...
+    )
+
+    if (!is.null(widths)) {
+      for (i in seq_along(widths)) {
+        out <- kableExtra::column_spec(
+          out, i, width = widths[i]
+        )
+      }
+    }
+
+    out |>
+      kableExtra::kable_styling(
+        latex_options = c("scale_down", "repeat_header"),
+        font_size = 9
+      )
+
+  } else {
+
+    kableExtra::kbl(
+      data,
+      format = "html",
+      booktabs = TRUE,
+      caption = caption,
+      ...
+    ) |>
+      kableExtra::kable_styling(
+        bootstrap_options = c("striped", "hover", "responsive"),
+        full_width = FALSE,
+        position = "left"
+      )
+  }
+}
+```
+
+
+
+
+
 
 ```{r}
 #| label: settings-you-can-edit
@@ -298,7 +356,7 @@ ggplot(world) +
 participants |>
   count(region, sort = TRUE) |>
   mutate(share = scales::percent(n / sum(n), accuracy = 1)) |>
-  kable(col.names = c("Region", "Participants", "Share"))
+  my_kable(col.names = c("Region", "Participants", "Share"))
 ```
 
 # 3. Sex
@@ -411,10 +469,13 @@ participants |>
 ## Titles classified as "Other" (use this list to refine `position_rules`)
 
 ```{r}
+#| label: Unclassified
+#| include: false
+
 participants |>
   filter(position_group == "Other") |>
   count(job_title, sort = TRUE) |>
-  kable(col.names = c("Job title", "n"))
+  my_kable(col.names = c("Job title", "n"))
 ```
 :::
 
@@ -532,7 +593,7 @@ coded |>
   arrange(theme) |>
   select(theme, answer, sex, country) |>
   rename(Theme = theme, Quote = answer, Sex = sex, Country = country) |>
-  kable()
+  my_kable( widths = c("2cm", "11cm", "1cm", "1.5cm"))
 ```
 
 ::: {.callout-note collapse="true"}
@@ -544,6 +605,6 @@ responses |>
    filter(n_words >2) |>
    select(answer, sex, country) |>
    rename(Quote = answer, Sex = sex, Country = country) |>
-  kable()
+  my_kable()
 ```
 :::
