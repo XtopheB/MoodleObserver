@@ -9,6 +9,11 @@ format:
     toc: true
     toc-depth: 2
     theme: cosmo
+ pdf:
+    toc: true
+    toc-depth: 2
+    number-sections: true
+    keep_tex: no
 execute:
   echo: false
   warning: false
